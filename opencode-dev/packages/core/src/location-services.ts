@@ -10,6 +10,7 @@ import { FileMutation } from "./file-mutation"
 import { FileSystem } from "./filesystem"
 import { FileSystemSearch } from "./filesystem/search"
 import { Watcher } from "./filesystem/watcher"
+import { Flag } from "./flag/flag"
 import { Image } from "./image"
 import { Integration } from "./integration"
 import { Location } from "./location"
@@ -36,6 +37,8 @@ import { BuiltInTools } from "./tool/builtins"
 import { ReadToolFileSystem } from "./tool/read-filesystem"
 import { ToolRegistry } from "./tool/registry"
 import { ToolOutputStore } from "./tool-output-store"
+import { Kernel } from "./kernel/index"
+import { VfsStartup } from "./kernel/startup"
 
 export { LocationServiceMap } from "./location-service-map"
 
@@ -76,6 +79,7 @@ export const locationServices = LayerNode.group([
   SessionRunnerModel.node,
   Snapshot.node,
   SessionRunnerLLM.node,
+  Kernel.node,
 ])
 
 export type LocationServices = LayerNode.Output<typeof locationServices>
@@ -95,7 +99,7 @@ export function buildLocationServiceMap(
         // those back out.
         const location = LayerNode.hoist(locationServices, Node.tags.values.global, allReplacements)
 
-        return LayerNode.compile(location.node).pipe(
+        const bootLayer = LayerNode.compile(location.node).pipe(
           Layer.fresh,
           Layer.tap(() =>
             Effect.logInfo("booting location services", {
@@ -105,6 +109,20 @@ export function buildLocationServiceMap(
           ),
           Layer.provide(LayerNode.compile(location.hoisted)),
         )
+
+        // When VFS is enabled, auto-initialize the kernel during location boot
+        if (Flag.OPENCODE_VFS_ENABLED) {
+          return bootLayer.pipe(
+            Layer.tap(() =>
+              Effect.gen(function* () {
+                const locationSvc = yield* Location.Service
+                yield* VfsStartup.initializeForLocation(locationSvc)
+              }),
+            ),
+          )
+        }
+
+        return bootLayer
       },
       { idleTimeToLive: "60 minutes" },
     ),

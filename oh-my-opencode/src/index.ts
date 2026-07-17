@@ -77,6 +77,7 @@ import { initTaskToastManager } from "./features/task-toast-manager";
 import { TmuxSessionManager } from "./features/tmux-subagent";
 import { type HookName } from "./config";
 import { log, detectExternalNotificationPlugin, getNotificationConflictWarning, resetMessageCursor, includesCaseInsensitive } from "./shared";
+import { createKernel } from "./kernel";
 import { loadPluginConfig } from "./plugin-config";
 import { createModelCacheState, getModelLimit } from "./plugin-state";
 import { createConfigHandler } from "./plugin-handlers";
@@ -253,6 +254,26 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
   );
   const lookAt = isMultimodalLookerEnabled ? createLookAt(ctx) : null;
   const browserProvider = pluginConfig.browser_automation_engine?.provider ?? "playwright";
+
+  // ── Kernel: Zero-Latency Agentic Memory ──────────────────────────────
+  const kernel = createKernel({
+    telemetryPort: 8080,
+    telemetry: true,
+  });
+  log("[Kernel] initialized with telemetry on port 8080");
+
+  // Register process lifecycle cleanup for kernel (WS server + SQLite memory)
+  let kernelClosed = false;
+  const closeKernel = async () => {
+    if (kernelClosed) return;
+    kernelClosed = true;
+    await kernel.close();
+    log("[Kernel] closed cleanly");
+  };
+  process.on("SIGINT", closeKernel);
+  process.on("SIGTERM", closeKernel);
+  process.on("exit", closeKernel);
+
   const delegateTask = createDelegateTask({
     manager: backgroundManager,
     client: ctx.client,
@@ -261,6 +282,7 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
     gitMasterConfig: pluginConfig.git_master,
     sisyphusJuniorModel: pluginConfig.agents?.["sisyphus-junior"]?.model,
     browserProvider,
+    kernel,
   });
   const disabledSkills = new Set(pluginConfig.disabled_skills ?? []);
   const systemMcpNames = getSystemMcpServerNames();

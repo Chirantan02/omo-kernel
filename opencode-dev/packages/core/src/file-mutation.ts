@@ -1,10 +1,13 @@
 export * as FileMutation from "./file-mutation"
 
 import { makeLocationNode } from "./effect/app-node"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { dirname } from "path"
+import { Flag } from "./flag/flag"
 import { KeyedMutex } from "./effect/keyed-mutex"
 import { FSUtil } from "./fs-util"
+import { VfsDatabase } from "./kernel/db"
+import type { Interface as VfsDbInterface } from "./kernel/db"
 
 export interface Target {
   readonly canonical: string
@@ -100,6 +103,32 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const existed = yield* fs.exists(input.target.canonical)
           yield* fs.writeWithDirs(input.target.canonical, input.content)
+
+          if (Flag.OPENCODE_VFS_ENABLED) {
+            const dbOpt = yield* Effect.serviceOption(VfsDatabase.Service)
+            if (Option.isSome(dbOpt)) {
+              const db = dbOpt.value as VfsDbInterface
+              const relPath = input.target.resource
+              const contentBytes = typeof input.content === "string"
+                ? new TextEncoder().encode(input.content)
+                : input.content
+              const now = Date.now()
+              yield* db.exec(
+                `INSERT OR REPLACE INTO virtual_files (path, content, content_text, mime, size, is_binary, is_dirty, is_synced, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+                [
+                  relPath,
+                  contentBytes,
+                  typeof input.content === "string" ? input.content : null,
+                  "text/plain",
+                  contentBytes.length,
+                  typeof input.content === "string" ? 0 : 1,
+                  now, now,
+                ],
+              )
+            }
+          }
+
           return writeResult(input.target, existed)
         }),
       ),
@@ -112,10 +141,24 @@ const layer = Layer.effect(
           const current = yield* fs
             .readFile(input.target.canonical)
             .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
-          yield* fs.writeWithDirs(
-            input.target.canonical,
-            joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom),
-          )
+          const finalContent = joinBom(next.text, Boolean(current && hasUtf8Bom(current)) || next.bom)
+          yield* fs.writeWithDirs(input.target.canonical, finalContent)
+
+          if (Flag.OPENCODE_VFS_ENABLED) {
+            const dbOpt = yield* Effect.serviceOption(VfsDatabase.Service)
+            if (Option.isSome(dbOpt)) {
+              const db = dbOpt.value as VfsDbInterface
+              const relPath = input.target.resource
+              const contentBytes = new TextEncoder().encode(finalContent)
+              const now = Date.now()
+              yield* db.exec(
+                `INSERT OR REPLACE INTO virtual_files (path, content, content_text, mime, size, is_binary, is_dirty, is_synced, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+                [relPath, contentBytes, finalContent, "text/plain", contentBytes.length, 0, now, now],
+              )
+            }
+          }
+
           return writeResult(input.target, current !== undefined)
         }),
       ),
@@ -193,7 +236,7 @@ function sameBytes(left: Uint8Array, right: Uint8Array) {
 
 export const locationLayer = layer
 
-export const node = makeLocationNode({ service: Service, layer, deps: [FSUtil.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [FSUtil.node, VfsDatabase.node] })
 
 /**
  * Deferred until the corresponding V2 integrations exist.

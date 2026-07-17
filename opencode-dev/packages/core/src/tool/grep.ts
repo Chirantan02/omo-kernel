@@ -1,11 +1,12 @@
 export * as GrepTool from "./grep"
 
 import { ToolFailure } from "@opencode-ai/llm"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import path from "path"
 import { makeLocationNode } from "../effect/app-node"
 import { FileSystem } from "../filesystem"
 import { FSUtil } from "../fs-util"
+import { Flag } from "../flag/flag"
 import { Location } from "../location"
 import { PermissionV2 } from "../permission"
 import { Ripgrep } from "../ripgrep"
@@ -13,6 +14,8 @@ import { RelativePath } from "../schema"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
+import { VfsDatabase } from "../kernel/db"
+import type { Interface as VfsDbInterface } from "../kernel/db"
 
 export const name = "grep"
 
@@ -94,6 +97,68 @@ const layer = Layer.effectDiscard(
               })
               const target = path.resolve(location.directory, input.path ?? ".")
               const info = yield* fs.stat(target).pipe(Effect.catch(() => Effect.succeed(undefined)))
+
+              if (Flag.OPENCODE_VFS_ENABLED) {
+                const dbOpt = yield* Effect.serviceOption(VfsDatabase.Service)
+                if (Option.isSome(dbOpt)) {
+                  const db = dbOpt.value as VfsDbInterface
+                  const likePattern = `%${input.pattern}%`
+                  const pathFilter = input.path ? `${input.path}%` : "%"
+                  const includeFilter = input.include ? input.include.replaceAll("*", "%") : "%"
+                  const limit = input.limit ?? 200
+
+                  const rows = yield* db.run(
+                    `SELECT vf.path, vf.content_text
+                     FROM virtual_files vf
+                     WHERE vf.content_text IS NOT NULL
+                       AND vf.is_binary = 0
+                       AND vf.content_text LIKE ?
+                       AND vf.path LIKE ?
+                       AND vf.path LIKE ?
+                     LIMIT ?`,
+                    [likePattern, pathFilter, includeFilter, limit],
+                  )
+
+                  const matches: Array<typeof FileSystem.Match.Type> = []
+                  let regex: RegExp | undefined
+                  try { regex = new RegExp(input.pattern, "gmi") } catch {}
+                  const resultSet = rows as Array<Record<string, unknown>>
+
+                  for (const row of resultSet) {
+                    const text = row.content_text as string
+                    if (!text) continue
+                    const lines = text.split("\n")
+                    for (let i = 0; i < lines.length; i++) {
+                      const lineText = lines[i]
+                      const matchPos = regex ? lineText.search(regex) : lineText.toLowerCase().indexOf(input.pattern.toLowerCase())
+                      if (matchPos === -1) continue
+                      const relative = row.path as string
+                      matches.push(
+                        FileSystem.Match.make({
+                          entry: FileSystem.Entry.make({
+                            path: RelativePath.make(relative),
+                            type: "file",
+                          }),
+                          line: i + 1,
+                          offset: 0,
+                          text: lineText.length > 2000 ? lineText.slice(0, 2000) + "..." : lineText,
+                          submatches: [{
+                            text: lineText.slice(matchPos, matchPos + input.pattern.length),
+                            start: matchPos,
+                            end: matchPos + input.pattern.length,
+                          }],
+                        }),
+                      )
+                      if (matches.length >= limit) break
+                    }
+                    if (matches.length >= limit) break
+                  }
+
+                  return matches
+                }
+              }
+
+              // Standard ripgrep path
               return yield* ripgrep
                 .grep({
                   cwd: info?.type === "Directory" ? target : path.dirname(target),
@@ -133,5 +198,5 @@ const layer = Layer.effectDiscard(
 export const node = makeLocationNode({
   name: "tool/grep",
   layer,
-  deps: [ToolRegistry.node, FSUtil.node, Ripgrep.node, Location.node, PermissionV2.node],
+  deps: [ToolRegistry.node, FSUtil.node, Ripgrep.node, Location.node, PermissionV2.node, VfsDatabase.node],
 })

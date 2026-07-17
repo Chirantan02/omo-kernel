@@ -75,4 +75,11 @@ export const Flag = {
   get OPENCODE_CLIENT() {
     return process.env["OPENCODE_CLIENT"] ?? "cli"
   },
+
+  // VFS (Virtual File System) — in-memory kernel sandbox
+  OPENCODE_VFS_ENABLED: truthy("OPENCODE_VFS_ENABLED"),
+
+  get OPENCODE_VFS_SANDBOX() {
+    return process.env["OPENCODE_VFS_SANDBOX"] ?? ""
+  },
 }

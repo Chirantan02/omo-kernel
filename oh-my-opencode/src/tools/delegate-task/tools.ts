@@ -12,6 +12,8 @@ import { getTaskToastManager } from "../../features/task-toast-manager"
 import type { ModelFallbackInfo } from "../../features/task-toast-manager/types"
 import { subagentSessions, getSessionAgent } from "../../features/claude-code-session-state"
 import { log, getAgentToolRestrictions, resolveModel, getOpenCodeConfigPaths, findByNameCaseInsensitive, equalsIgnoreCase } from "../../shared"
+import { checkDelegation, extractFilePaths } from "../../kernel"
+import type { KernelApi } from "../../kernel"
 import { fetchAvailableModels } from "../../shared/model-availability"
 import { resolveModelWithFallback } from "../../shared/model-resolver"
 import { CATEGORY_MODEL_REQUIREMENTS } from "../../shared/model-requirements"
@@ -158,6 +160,8 @@ export interface DelegateTaskToolOptions {
   gitMasterConfig?: GitMasterConfig
   sisyphusJuniorModel?: string
   browserProvider?: BrowserAutomationProvider
+  /** Optional kernel instance for lock-aware scheduling */
+  kernel?: KernelApi
 }
 
 export interface BuildSystemContentInput {
@@ -237,6 +241,24 @@ Prompts MUST be in English.`
         throw new Error(`Invalid arguments: load_skills=null is not allowed. Pass [] if no skills needed, but IT IS HIGHLY RECOMMENDED to pass proper skills.`)
       }
       const runInBackground = args.run_in_background === true
+
+      // Lock-aware scheduling: check kernel lock table before delegating
+      const kernel = (options as DelegateTaskToolOptions).kernel
+      if (kernel && !args.session_id) {
+        const lockCheck = checkDelegation(kernel, args.prompt, args.description, ctx.agent)
+        if (lockCheck.blocked) {
+          return lockCheck.message
+        }
+        // Log detected files for telemetry
+        if (lockCheck.detectedFiles.length > 0) {
+          kernel.telemetry.agentMoved(ctx.agent, "spawned", {
+            targetFiles: lockCheck.detectedFiles,
+            description: args.description,
+            category: args.category,
+            subagentType: args.subagent_type,
+          })
+        }
+      }
 
       let skillContent: string | undefined
       if (args.load_skills.length > 0) {
