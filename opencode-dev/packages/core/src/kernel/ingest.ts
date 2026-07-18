@@ -192,6 +192,9 @@ const layer = Layer.effect(
       // Initialize sandbox
       yield* sandbox.init(workspaceRoot)
 
+      // Store the workspace root in VFS meta for path resolution
+      yield* db.exec("INSERT OR REPLACE INTO vfs_meta (key, value) VALUES ('workspace_root', ?)", [workspaceRoot.replaceAll("\\", "/")])
+
       // Scan workspace
       yield* scanDir(workspaceRoot, workspaceRoot, stats)
       _complete = true

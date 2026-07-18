@@ -110,7 +110,7 @@ export const allLayers = Layer.merge(
           VfsValidation.node.layer,
           Layer.merge(
             VfsSync.node.layer,
-            Kernel.node.layer,
+            node.layer,
           ),
         ),
       ),

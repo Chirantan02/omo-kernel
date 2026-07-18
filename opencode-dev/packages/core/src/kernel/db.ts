@@ -115,6 +115,11 @@ CREATE TABLE IF NOT EXISTS active_locks (
   acquired_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS vfs_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 PRAGMA journal_mode = OFF;
 PRAGMA synchronous = OFF;
 PRAGMA cache_size  = -64000;

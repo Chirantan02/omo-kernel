@@ -167,6 +167,22 @@ const layer = Layer.effect(
     const create = Effect.fn("FileMutation.create")((input: WriteInput) =>
       withTargetLock(input.target)(
         Effect.gen(function* () {
+          // When VFS is enabled, check the in-memory database first so the
+          // exclusive-create semantics apply to virtual files as well.
+          if (Flag.OPENCODE_VFS_ENABLED) {
+            const dbOpt = yield* Effect.serviceOption(VfsDatabase.Service)
+            if (Option.isSome(dbOpt)) {
+              const relPath = input.target.resource
+              const existing = yield* dbOpt.value.get(
+                "SELECT 1 FROM virtual_files WHERE path = ?",
+                [relPath],
+              )
+              if (existing) {
+                return yield* new TargetExistsError({ path: input.target.canonical })
+              }
+            }
+          }
+
           const write =
             typeof input.content === "string"
               ? fs.writeFileString(input.target.canonical, input.content, { flag: "wx" })
