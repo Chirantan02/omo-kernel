@@ -38,15 +38,18 @@ export type TelemetryMessage =
   | {
       type: "LOCK_CHANGE";
       nodeId: string;
+      symbolId: number;
       lockType: "pessimistic_write" | "shared_read";
       agentId: string;
       action: "acquire" | "release";
     }
-  | { type: "SYMBOL_UPDATE"; symbols: TelemetryNode[] };
+  | { type: "SYMBOL_UPDATE"; filePath: string; symbolCount: number };
 
 export interface DashboardStats {
   sqliteMemoryMB: number;
   txnSpeed: number;
   activeConnections: number;
   synced: boolean;
+  lastSymbolUpdate?: string;
+  symbolCount?: number;
 }

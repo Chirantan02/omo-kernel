@@ -53,13 +53,17 @@ export default function Dashboard() {
   const graphRef = useRef<CytoscapeRef>(null);
 
   const handleMessage = useCallback((msg: unknown) => {
-    const data = msg as TelemetryMessage;
+    // Server wraps data in {type, timestamp, payload} — unwrap payload to top level
+    const raw = msg as Record<string, unknown>;
+    const data = (raw.payload
+      ? { type: raw.type, ...(raw.payload as Record<string, unknown>) }
+      : raw) as TelemetryMessage;
     console.log("[Telemetry]", data.type, data);
 
     switch (data.type) {
       case "INIT_GRAPH": {
-        setNodes(data.nodes);
-        setEdges(data.edges);
+        if (data.nodes) setNodes(data.nodes);
+        if (data.edges) setEdges(data.edges);
         break;
       }
 
@@ -80,16 +84,18 @@ export default function Dashboard() {
       }
 
       case "LOCK_CHANGE": {
+        const lockNodeId = data.nodeId ?? (data.symbolId != null ? `sym_${data.symbolId}` : null);
+        if (!lockNodeId) break;
         setLocks((prev) => {
           const next = new Map(prev);
-          if (data.action === "acquire") {
-            next.set(data.nodeId, {
-              nodeId: data.nodeId,
-              lockType: data.lockType,
+          if (data.action === "acquire" || data.action === "acquired") {
+            next.set(lockNodeId, {
+              nodeId: lockNodeId,
+              lockType: data.lockType ?? "shared_read",
               agentId: data.agentId,
             });
           } else {
-            next.delete(data.nodeId);
+            next.delete(lockNodeId);
           }
           return next;
         });
@@ -97,20 +103,19 @@ export default function Dashboard() {
       }
 
       case "SYMBOL_UPDATE": {
-        setNodes((prev) => {
-          const existingIds = new Set(prev.map((n) => n.id));
-          const newNodes = data.symbols.filter(
-            (s) => !existingIds.has(s.id)
-          );
-          return newNodes.length > 0 ? [...prev, ...newNodes] : prev;
-        });
+        // Server sends {filePath, symbolCount} — update stats for now
+        setStats((prev) => ({
+          ...prev,
+          lastSymbolUpdate: data.filePath,
+          symbolCount: data.symbolCount ?? prev.symbolCount,
+        }));
         break;
       }
     }
   }, []);
 
   useWebSocket({
-    url: "ws://localhost:8080/ws",
+    url: "ws://127.0.0.1:8081/ws",
     onMessage: handleMessage,
     onOpen: useCallback(() => setConnected(true), []),
     onClose: useCallback(() => setConnected(false), []),

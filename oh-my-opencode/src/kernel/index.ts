@@ -28,7 +28,31 @@ import type {
   Symbol,
   Dependency,
   Lock,
+  SymbolKind,
 } from "./types"
+
+interface GraphNode {
+  id: string
+  label: string
+  type: "file" | "function" | "class" | "symbol"
+  path?: string
+}
+
+interface GraphEdge {
+  id: string
+  source: string
+  target: string
+  label?: string
+}
+
+function toNodeType(kind: SymbolKind): GraphNode["type"] {
+  switch (kind) {
+    case "class": return "class"
+    case "function":
+    case "method": return "function"
+    default: return "symbol"
+  }
+}
 
 // Re-export types so consumers can import from "src/kernel"
 export type {
@@ -60,7 +84,11 @@ export function createKernel(options: KernelOptions = {}): KernelApi {
 
   const telemetry = createTelemetry()
   if (options.telemetry !== false) {
-    telemetry.start(options.telemetryPort ?? 8080)
+    try {
+      telemetry.start(options.telemetryPort ?? 8081)
+    } catch (err) {
+      console.error("[Kernel] Telemetry server failed to start:", err)
+    }
   }
 
   // ── Prepared statements (compiled once for performance) ──────────────
@@ -124,6 +152,9 @@ export function createKernel(options: KernelOptions = {}): KernelApi {
        WHERE callee_symbol = $changedSymbol
        ORDER BY caller_file`
     ),
+    getAllSymbols: db.prepare("SELECT * FROM symbols ORDER BY file_path, start_line"),
+    getAllDeps: db.prepare("SELECT * FROM dependencies ORDER BY caller_file"),
+    getAllLocks: db.prepare("SELECT * FROM locks ORDER BY symbol_id"),
     deleteDepsByFile: db.prepare(
       "DELETE FROM dependencies WHERE caller_file = $filePath"
     ),
@@ -143,6 +174,42 @@ export function createKernel(options: KernelOptions = {}): KernelApi {
     ),
   } as const
 
+  // ── Graph snapshot for telemetry dashboard ────────────────────────────
+
+  function buildGraphSnapshot() {
+    const files = stmts.getAllFiles.all() as VirtualFile[]
+    const symbols = stmts.getAllSymbols.all() as Symbol[]
+    const deps = stmts.getAllDeps.all() as Dependency[]
+    const lockRows = stmts.getAllLocks.all() as Lock[]
+
+    const nodes: GraphNode[] = [
+      ...files.map((f) => ({
+        id: f.path,
+        label: f.path.split(/[/\\]/).pop() || f.path,
+        type: "file" as const,
+        path: f.path,
+      })),
+      ...symbols.map((s) => ({
+        id: `sym_${s.id}`,
+        label: s.name,
+        type: toNodeType(s.kind),
+        path: s.file_path,
+      })),
+    ]
+
+    const edges: GraphEdge[] = deps.map((d) => ({
+      id: `dep_${d.id}`,
+      source: d.caller_file,
+      target: d.callee_file ?? d.callee_symbol,
+      label: d.kind,
+    }))
+
+    return { nodes, edges }
+  }
+
+  // Emit initial graph state to telemetry clients
+  telemetry.initGraph(buildGraphSnapshot())
+
   // ── Public API ───────────────────────────────────────────────────────
 
   return {
@@ -151,6 +218,11 @@ export function createKernel(options: KernelOptions = {}): KernelApi {
 
     migrate() {
       runMigrations(db)
+    },
+
+    /** Rebuild and broadcast the graph snapshot to all dashboard clients */
+    refreshGraph() {
+      telemetry.initGraph(buildGraphSnapshot())
     },
 
     close() {
@@ -280,7 +352,7 @@ export function createKernel(options: KernelOptions = {}): KernelApi {
             $lockType: lockType,
             $agentId: agentId,
           })
-          telemetry.lockChanged(symbolId, agentId, "acquired")
+          telemetry.lockChanged(symbolId, agentId, "acquired", lockType)
           return true
         } catch {
           // SQLite UNIQUE constraint violation — lock already held
@@ -289,12 +361,14 @@ export function createKernel(options: KernelOptions = {}): KernelApi {
       },
 
       release(symbolId: number, agentId: string): boolean {
+        // Look up lock type before releasing so we can report it to telemetry
+        const existing = stmts.getLock.get({ $symbolId: symbolId }) as Lock | undefined
         const result = stmts.releaseLock.run({
           $symbolId: symbolId,
           $agentId: agentId,
         })
         if (Number(result.changes) > 0) {
-          telemetry.lockChanged(symbolId, agentId, "released")
+          telemetry.lockChanged(symbolId, agentId, "released", existing?.lock_type)
           return true
         }
         return false

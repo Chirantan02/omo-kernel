@@ -1,0 +1,3 @@
+src/math.ts exports two utility functions:
+- add(a, b): returns the sum of two numbers.
+- calculateTax(price, taxRate?): calculates tax on a given price, defaulting to 10% rate.

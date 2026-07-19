@@ -76,7 +76,7 @@ export interface KernelOptions {
   debug?: boolean
   /** Start telemetry WebSocket server (default: true). Set false to disable. */
   telemetry?: boolean
-  /** Port for telemetry WebSocket server (default: 8080) */
+  /** Port for telemetry WebSocket server (default: 8081) */
   telemetryPort?: number
 }
 
@@ -90,6 +90,9 @@ export interface KernelApi {
 
   /** Run all pending migrations (idempotent) */
   migrate(): void
+
+  /** Rebuild and broadcast the graph snapshot to all dashboard clients */
+  refreshGraph(): void
 
   /** Close the database connection */
   close(): void

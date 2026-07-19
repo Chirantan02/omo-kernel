@@ -39,10 +39,12 @@ export function useWebSocket({
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
+    console.log(`[WS] Connecting to ${url}...`);
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
     ws.onopen = () => {
+      console.log(`[WS] Connected to ${url}`);
       reconnectCountRef.current = 0;
       onOpenRef.current?.();
     };
@@ -56,7 +58,8 @@ export function useWebSocket({
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event: CloseEvent) => {
+      console.log(`[WS] Closed (code=${event.code}, reason=${event.reason}) — reconnect ${reconnectCountRef.current + 1}/${maxReconnects}`);
       wsRef.current = null;
       onCloseRef.current?.();
 
@@ -67,6 +70,7 @@ export function useWebSocket({
     };
 
     ws.onerror = (error: Event) => {
+      console.error("[WS] Error:", error);
       onErrorRef.current?.(error);
     };
   }, [url, reconnectInterval, maxReconnects]);

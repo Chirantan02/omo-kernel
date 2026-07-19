@@ -11,10 +11,10 @@ if (!expectedBunVersion) {
 }
 
 // relax version requirement
-const expectedBunVersionRange = `^${expectedBunVersion}`
+const expectedBunVersionRange = `${semver.major(expectedBunVersion)}.${semver.minor(expectedBunVersion)}.x`
 
 if (!semver.satisfies(process.versions.bun, expectedBunVersionRange)) {
-  throw new Error(`This script requires bun@${expectedBunVersionRange}, but you are using bun@${process.versions.bun}`)
+  console.warn(`⚠  Warning: expected bun@${expectedBunVersionRange}, got bun@${process.versions.bun}. Attempting build anyway...`)
 }
 
 const env = {

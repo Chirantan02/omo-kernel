@@ -81,6 +81,87 @@ import { createKernel } from "./kernel";
 import { loadPluginConfig } from "./plugin-config";
 import { createModelCacheState, getModelLimit } from "./plugin-state";
 import { createConfigHandler } from "./plugin-handlers";
+import * as fs from "fs";
+import * as path from "path";
+
+// ── Kernel file tracking helpers ──────────────────────────────────────
+
+/** Cache tool args from tool.execute.before → tool.execute.after by callID */
+const toolArgsByCallID = new Map<string, Record<string, unknown>>()
+
+interface ExtractedSymbol {
+  name: string
+  kind: "function" | "class" | "variable" | "interface" | "type"
+  startLine: number
+  endLine: number
+}
+
+function extractSymbols(content: string, filePath: string): ExtractedSymbol[] {
+  const ext = path.extname(filePath).toLowerCase()
+  if (![".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) return []
+  const symbols: ExtractedSymbol[] = []
+  const lines = content.split("\n")
+  const funcRe = /^(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/
+  const classRe = /^(?:export\s+)?(?:abstract\s+)?class\s+(\w+)/
+  const ifaceRe = /^(?:export\s+)?interface\s+(\w+)/
+  const typeRe = /^(?:export\s+)?type\s+(\w+)\s*=/
+  const constRe = /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s+)?\(/
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    let m: RegExpExecArray | null
+    if ((m = funcRe.exec(line))) symbols.push({ name: m[1], kind: "function", startLine: i + 1, endLine: i + 1 })
+    else if ((m = classRe.exec(line))) symbols.push({ name: m[1], kind: "class", startLine: i + 1, endLine: i + 1 })
+    else if ((m = ifaceRe.exec(line))) symbols.push({ name: m[1], kind: "interface", startLine: i + 1, endLine: i + 1 })
+    else if ((m = typeRe.exec(line))) symbols.push({ name: m[1], kind: "type", startLine: i + 1, endLine: i + 1 })
+    else if ((m = constRe.exec(line))) symbols.push({ name: m[1], kind: "function", startLine: i + 1, endLine: i + 1 })
+  }
+  return symbols
+}
+
+function trackFileInKernel(
+  kernel: NonNullable<ReturnType<typeof createKernel>>,
+  toolName: string | undefined,
+  args: Record<string, unknown> | undefined,
+  directory: string
+): boolean {
+  if (!args) return false
+  const filePath = args.filePath as string | undefined
+  if (!filePath) return false
+
+  const absPath = path.isAbsolute(filePath) ? filePath : path.join(directory, filePath)
+
+  // Read actual content from disk (tool already wrote/edited the file)
+  let content: string
+  try {
+    content = fs.readFileSync(absPath, "utf-8")
+  } catch {
+    // File was deleted or doesn't exist yet — remove from kernel
+    if (toolName === "rm" || toolName === "delete" || toolName === "remove") {
+      kernel.files.delete(absPath)
+      kernel.symbols.deleteByFile(absPath)
+    }
+    return true
+  }
+
+  kernel.files.upsert(absPath, content)
+
+  // Clear old symbols for this file, re-parse
+  kernel.symbols.deleteByFile(absPath)
+  const symbols = extractSymbols(content, absPath)
+  for (const sym of symbols) {
+    kernel.symbols.upsert({
+      file_path: absPath,
+      name: sym.name,
+      kind: sym.kind,
+      start_line: sym.startLine,
+      end_line: sym.endLine,
+      parent_symbol_id: null,
+    })
+  }
+
+  return true
+}
 
 const OhMyOpenCodePlugin: Plugin = async (ctx) => {
   log("[OhMyOpenCodePlugin] ENTRY - plugin loading", { directory: ctx.directory })
@@ -256,23 +337,36 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
   const browserProvider = pluginConfig.browser_automation_engine?.provider ?? "playwright";
 
   // ── Kernel: Zero-Latency Agentic Memory ──────────────────────────────
-  const kernel = createKernel({
-    telemetryPort: 8080,
-    telemetry: true,
-  });
-  log("[Kernel] initialized with telemetry on port 8080");
+  let kernel: ReturnType<typeof createKernel> | null = null;
+  try {
+    kernel = createKernel({
+      telemetryPort: 8081,
+      telemetry: true,
+      dbPath: path.join(ctx.directory, ".opencode", "kernel.db"),
+    });
+    log("[Kernel] initialized with telemetry on port 8081, db=" + path.join(ctx.directory, ".opencode", "kernel.db"));
+  } catch (err) {
+    const msg = err instanceof Error ? `${err.message}\n${err.stack}` : String(err);
+    log("[Kernel] FAILED to initialize: " + msg);
+  }
 
   // Register process lifecycle cleanup for kernel (WS server + SQLite memory)
   let kernelClosed = false;
   const closeKernel = async () => {
-    if (kernelClosed) return;
+    if (kernelClosed || !kernel) return;
     kernelClosed = true;
-    await kernel.close();
-    log("[Kernel] closed cleanly");
+    try {
+      await kernel.close();
+      log("[Kernel] closed cleanly");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log("[Kernel] close error: " + msg);
+    }
   };
   process.on("SIGINT", closeKernel);
   process.on("SIGTERM", closeKernel);
-  process.on("exit", closeKernel);
+  // Note: process.on("exit") intentionally omitted — it fires synchronously
+  // and cannot await promises. SIGINT/SIGTERM handle graceful shutdown.
 
   const delegateTask = createDelegateTask({
     manager: backgroundManager,
@@ -282,7 +376,7 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
     gitMasterConfig: pluginConfig.git_master,
     sisyphusJuniorModel: pluginConfig.agents?.["sisyphus-junior"]?.model,
     browserProvider,
-    kernel,
+    kernel: kernel ?? undefined,
   });
   const disabledSkills = new Set(pluginConfig.disabled_skills ?? []);
   const systemMcpNames = getSystemMcpServerNames();
@@ -535,6 +629,9 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
     },
 
     "tool.execute.before": async (input, output) => {
+      // Cache tool args for use in tool.execute.after (not available there)
+      toolArgsByCallID.set(input.callID, output.args as Record<string, unknown>);
+
       await questionLabelTruncator["tool.execute.before"]?.(input, output);
       await claudeCodeHooks["tool.execute.before"](input, output);
       await nonInteractiveEnv?.["tool.execute.before"](input, output);
@@ -614,6 +711,15 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
     },
 
     "tool.execute.after": async (input, output) => {
+      // ── Kernel: track file operations into VFS database ──────────────
+      if (kernel) {
+        const toolName = input.tool?.toLowerCase();
+        const args = toolArgsByCallID.get(input.callID);
+        const tracked = trackFileInKernel(kernel, toolName, args, ctx.directory);
+        toolArgsByCallID.delete(input.callID);
+        if (tracked) kernel.refreshGraph();
+      }
+
       await claudeCodeHooks["tool.execute.after"](input, output);
       await toolOutputTruncator?.["tool.execute.after"](input, output);
       await contextWindowMonitor?.["tool.execute.after"](input, output);
@@ -624,9 +730,9 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
       await emptyTaskResponseDetector?.["tool.execute.after"](input, output);
       await agentUsageReminder?.["tool.execute.after"](input, output);
       await interactiveBashSession?.["tool.execute.after"](input, output);
-await editErrorRecovery?.["tool.execute.after"](input, output);
-        await delegateTaskRetry?.["tool.execute.after"](input, output);
-        await atlasHook?.["tool.execute.after"]?.(input, output);
+      await editErrorRecovery?.["tool.execute.after"](input, output);
+      await delegateTaskRetry?.["tool.execute.after"](input, output);
+      await atlasHook?.["tool.execute.after"]?.(input, output);
       await taskResumeInfo["tool.execute.after"](input, output);
     },
   };

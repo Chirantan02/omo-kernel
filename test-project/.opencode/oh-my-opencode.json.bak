@@ -1,0 +1,20 @@
+{
+  "disabled_agents": [],
+  "agents": {
+    "sisyphus": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "oracle": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "librarian": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "explore": {
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "multimodal-looker": {
+      "model": "opencode/deepseek-v4-flash-free"
+    }
+  }
+}

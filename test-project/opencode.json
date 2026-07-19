@@ -1,0 +1,4 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": ["file:///C:/Users/chira/Desktop/rot/Multi%20Agent%20Orchestration/oh-my-opencode/dist/index.js"]
+}
